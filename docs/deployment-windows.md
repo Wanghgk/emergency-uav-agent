@@ -68,7 +68,11 @@ tar -xf ".external\ESARMaps_win.zip" -C ".external" ESARMaps_win/aotai2800 ESARM
 
 ## 5. 验收仿真并生成第一份回放
 
-机队任务默认使用 YOLO11s-Pose 复核 RT-DETRv2 R18 的候选框。运行前在 CMD 下载两份固定版本的权重，并核对 SHA-256。可用 `--detector rtdetr` 比较未做姿态复核的结果，或用 `--detector yolox` 复现 YOLOX-Tiny。
+当前默认使用 VisDrone 微调的 YOLO11s 单类人物检测器。本机已导出部署到 `.external/models/yolo11s-visdrone-person.onnx`；另一台机器需单独复制这份权重（不在 Git 中）。SHA-256：`b8742dec863ad9fb8b9304018d7a704a3b6fbac93499c820d71e14fef0d33845`。
+
+重新导出时，在训练环境执行 `python visdrone-yolo/export.py --weights visdrone-yolo/runs/detect/yolo11s-person-1280/weights/last.pt`，再将生成的 `last.onnx` 复制到上述部署路径。主工程继续使用 `emergency-uav-agent` 的 ONNX Runtime，无需安装训练依赖。以下姿态/RT-DETR 权重下载命令仅用于旧检测器对照，机队显式指定 `--detector pose` 时使用。
+
+`--detector pose` 对照模式使用 YOLO11s-Pose 复核 RT-DETRv2 R18 的候选框。使用该对照模式前，在 CMD 下载两份固定版本的权重，并核对 SHA-256。可用 `--detector rtdetr` 比较未做姿态复核的结果，或用 `--detector yolox` 复现 YOLOX-Tiny。
 
 ```cmd
 curl.exe -fL --retry 2 -o ".external\models\rtdetr_v2_r18vd.onnx" "https://huggingface.co/onnx-community/rtdetr_v2_r18vd-ONNX/resolve/1e28de7/onnx/model.onnx"
@@ -124,7 +128,7 @@ conda activate emergency-uav-agent
 python -m scripts.run_rescue --task-id 290 --deepseek
 ```
 
-鳌太线使用 `--task-id 28`，K2 白天和夜间分别使用 `--task-id 370`、`--task-id 372`。任务入口每次独占 AirSim 端口 41451，须顺序执行。[更多任务与复查命令](esar-dispatch.md)
+鳌太线使用 `--task-id 28`，K2 可使用 `--task-id 370` 或原夜间任务 `--task-id 372`；所有任务现均在 12:00 运行，记录保留原始时间。任务入口每次独占 AirSim 端口 41451，须顺序执行。[更多任务与复查命令](esar-dispatch.md)
 
 ## 常见问题
 

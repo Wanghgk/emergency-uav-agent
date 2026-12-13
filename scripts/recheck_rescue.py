@@ -16,7 +16,7 @@ def main():
     parser.add_argument("run_id", type=UUID)
     parser.add_argument("--esar", type=Path, default=Path(".external/ESAR-pinned"))
     parser.add_argument(
-        "--weights", type=Path, default=Path(".external/models/yolox_tiny.onnx")
+        "--weights", type=Path, default=Path(".external/models/yolo11s-visdrone-person.onnx")
     )
     args = parser.parse_args()
     run_id = args.run_id.hex

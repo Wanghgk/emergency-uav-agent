@@ -1,0 +1,13 @@
+data/
+.conda/
+.runtime/
+runs/
+weights/
+logs/
+*.pt
+*.onnx
+*.cache
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/

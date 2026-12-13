@@ -160,9 +160,13 @@ def pause_mission(run_id: str, request: Request):
 @router.post("/missions", status_code=202)
 def launch_mission(payload: LaunchRequest, request: Request):
     global active_run
+    from .bootstrap import runner_busy, running
+
     if request.headers.get("sec-fetch-site") == "cross-site":
         raise HTTPException(403, "请从本机任务页面启动仿真。")
     with lock:
+        if running() or runner_busy():
+            raise HTTPException(409, "自举正在运行，请先在自举页面停止。")
         if active_run is not None:
             raise HTTPException(409, "已有机队任务，请等待当前任务结束。")
         with socket.socket() as probe:
@@ -188,9 +192,9 @@ def launch_mission(payload: LaunchRequest, request: Request):
             ) from exc
         if any(
             not (WEIGHTS / name).is_file()
-            for name in ("yolo11s-pose.onnx", "rtdetr_v2_r18vd.onnx")
+            for name in ("yolo11s-visdrone-person.onnx",)
         ):
-            raise HTTPException(503, "缺少人员姿态复核模型权重，请先按部署指南下载。")
+            raise HTTPException(503, "缺少 VisDrone 人员检测模型权重，请先按部署指南下载。")
         if payload.deepseek and not os.getenv("DeepseekApikey", "").strip():
             raise HTTPException(422, "服务环境未加载 DeepseekApikey。")
         run_id = uuid4().hex

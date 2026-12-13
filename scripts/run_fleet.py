@@ -11,17 +11,28 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Event
+from threading import Event, Lock, RLock
 from uuid import UUID, uuid4
 
 import numpy as np
 
+from backend.brain.bootstrap_memory import BootstrapMemory
 from backend.brain.ground_rescue import configured_entry, ground_rescue
+from backend.brain.memory import MemoryStore
 from backend.brain.planning import DeepSeekProvider, MockLLMProvider, select_plan
+from backend.brain.primitive_planning import (
+    primitive_provider,
+    review_loop,
+)
+from backend.cerebellum.active_primitives import ActiveReviewAdapter
 from backend.cerebellum.person_detector import PersonDetector
 from backend.cerebellum.pose_person import PosePersonDetector
+from backend.cerebellum.primitives import ReviewAdapter
 from backend.cerebellum.rtdetr import RTDETRPersonDetector
+from backend.cerebellum.visdrone import VisDronePersonDetector
 from backend.simulation.basemap import WIDTH_M, capture_basemap, map_settings
+from backend.simulation.bootstrap_viewpoints import BootstrapViewpoints
+from backend.simulation.candidates import CandidateStore
 from backend.simulation.esar_adapter import load_task
 from backend.simulation.fleet import (
     fleet_roles,
@@ -37,6 +48,12 @@ from backend.simulation.observation_collector import (
     check_registration,
     save_observation,
     vector,
+)
+from backend.simulation.primitive_runtime import (
+    Command,
+    ExecutionContext,
+    PrimitiveRuntime,
+    ResetRequested,
 )
 from backend.simulation.rescue_search import (
     Alarm,
@@ -72,7 +89,11 @@ def position(client, name, offset):
     return tuple(value + shift for value, shift in zip(local, offset, strict=True))
 
 
-def fly(api, name, origin, target, collision_stamp, *, client=None, speed=7):
+def fly(
+    api, name, origin, target, collision_stamp, *, client=None, speed=7, stopped=None
+):
+    if stopped and stopped():
+        return
     client = client or api.MultirotorClient(ip=HOST, port=PORT, timeout_value=85)
     current = position(client, name, origin)
     if math.dist(current[:2], target[:2]) < 1.5:
@@ -88,13 +109,20 @@ def fly(api, name, origin, target, collision_stamp, *, client=None, speed=7):
                 (*target[:2], float(down)),
                 collision_stamp,
                 speed,
+                stopped=stopped,
             )
-    reach_waypoint(client, api, name, origin, target, collision_stamp, speed)
+    reach_waypoint(
+        client, api, name, origin, target, collision_stamp, speed, stopped=stopped
+    )
 
 
-def reach_waypoint(client, api, name, origin, target, collision_stamp, speed):
+def reach_waypoint(
+    client, api, name, origin, target, collision_stamp, speed, *, stopped=None
+):
     local = [value - shift for value, shift in zip(target, origin, strict=True)]
     for attempt in range(3):
+        if stopped and stopped():
+            return
         current = position(client, name, origin)
         if math.dist(current, target) < 1:
             return
@@ -132,7 +160,9 @@ def reach_waypoint(client, api, name, origin, target, collision_stamp, speed):
     raise RuntimeError(f"{name} missed {target}, actual {actual}, error {error:.1f} m")
 
 
-def observe(client, api, task, ue_origin, run_id, detector, name, offset):
+def observe(
+    client, api, task, ue_origin, run_id, detector, name, offset, *, retain_weak=False
+):
     from msgpackrpc.error import RPCError
 
     try:
@@ -153,7 +183,13 @@ def observe(client, api, task, ue_origin, run_id, detector, name, offset):
         math.dist(frame.camera_pose.position, frame.drone_position) <= 6
     )
     frame.run_id = run_id
-    if localization_available:
+    if retain_weak and hasattr(detector, "predict_candidates"):
+        from backend.cerebellum.person_detector import estimate
+
+        detections, latency = detector.predict_candidates(rgb)
+        if localization_available:
+            detections = [estimate(d, frame, depth) for d in detections]
+    elif localization_available:
         detections, latency = detector.detect(frame, rgb, depth)
     else:
         detections, latency = detector.predict(rgb)
@@ -164,6 +200,8 @@ def observe(client, api, task, ue_origin, run_id, detector, name, offset):
         "localization_available": localization_available,
         "vehicle_name": name,
         "drone_ned_m": frame.drone_position,
+        "camera_pose": frame.camera_pose.model_dump(),
+        "camera_intrinsics": frame.camera_intrinsics.model_dump(),
         "detections": [item.model_dump() for item in detections],
         "inference_ms": latency,
     }
@@ -182,7 +220,29 @@ def select(provider, task, choices, feedback):
         }
 
 
+def stop_primitive_attempt(stop, scout_stop, client, fleet, frames, lock, **details):
+    """First outcome wins; stop every worker before cancelling fleet movement."""
+    with lock:
+        if stop.is_set():
+            return False
+        stop.set()
+        for flag in scout_stop.values():
+            flag.set()
+        frames.put(details)
+    for vehicle in fleet:
+        try:
+            client.cancelLastTask(vehicle_name=vehicle)
+            client.hoverAsync(vehicle_name=vehicle)
+        except Exception:
+            pass  # Scene shutdown remains the final cleanup boundary.
+    return True
+
+
 def run(args):
+    if getattr(args, "primitive_review", None):
+        primitive_provider(args.primitive_review, deepseek=args.deepseek)
+    if getattr(args, "bootstrap_memory", None) and args.data_split != "exploration":
+        raise ValueError("live bootstrap memory/RESET forbidden outside exploration")
     task, official_start, ue_origin = load_task(
         args.esar, "task_data.json", args.task_id
     )
@@ -196,7 +256,9 @@ def run(args):
         **json.loads(args.alarms.read_text(encoding="utf-8"))[str(task.task_id)]
     )
     provider = DeepSeekProvider() if args.deepseek else MockLLMProvider()
-    if args.detector == "pose":
+    if args.detector == "visdrone":
+        detector = VisDronePersonDetector(args.weights)
+    elif args.detector == "pose":
         detector = PosePersonDetector(args.weights, args.proposal_weights)
     elif args.detector == "rtdetr":
         detector = RTDETRPersonDetector(args.weights, threshold=0.40)
@@ -207,6 +269,22 @@ def run(args):
     manifest.parent.mkdir(parents=True, exist_ok=True)
     report = {
         "run_id": run_id,
+        "data_split": getattr(args, "data_split", "test"),
+        "case_group": getattr(args, "case_group", None),
+        "primitive_review": getattr(args, "primitive_review", None),
+        "primitive_limits": {
+            "candidates_per_scout": getattr(args, "review_candidates", 3),
+            "turns_per_review": getattr(args, "review_turns", 0) or None,
+            "seconds_per_review": getattr(args, "review_seconds", 90),
+            "bootstrap_min_viewpoint_distance_m": getattr(
+                args, "bootstrap_viewpoint_distance", 10.0
+            )
+            if getattr(args, "bootstrap_memory", None)
+            else None,
+            "bootstrap_min_view_angle_deg": getattr(args, "bootstrap_view_angle", 20.0)
+            if getattr(args, "bootstrap_memory", None)
+            else None,
+        },
         "task": task.model_dump(),
         "instruction": task.prompt,
         "profile": "fleet",
@@ -226,8 +304,18 @@ def run(args):
         report["proposal_weights_sha256"] = sha256(
             args.proposal_weights.read_bytes()
         ).hexdigest()
+    if getattr(args, "validation_card", None):
+        from backend.brain.memory import TaskCard
+
+        report["validation_card_id"] = TaskCard.model_validate_json(
+            args.validation_card.read_bytes()
+        ).memory_id
 
     def event(kind, **details):
+        if kind == "primitive_reset_requested":
+            report.update(status="reset_requested", reset_request=details)
+        elif kind == "primitive_bootstrap_ended":
+            report.update(status=details["status"], bootstrap_outcome=details)
         line = {"type": kind, "timestamp": datetime.now(UTC).isoformat(), **details}
         report["events"].append(line)
         write_manifest(manifest, report)
@@ -261,9 +349,24 @@ def run(args):
                     event,
                     entry_down=entry["reference_down_m"],
                 )
-        report["people_results"] = person_results(tracks, ue_origin)
+        report["people_results"] = next(
+            (
+                e["people_results"]
+                for e in reversed(report["events"])
+                if e["type"] == "primitive_summary"
+            ),
+            person_results(tracks, ue_origin),
+        )
         report["start_ned_m"] = measured_start
         report["aircraft_errors"] = aircraft_errors
+        if report.get("reset_request"):
+            report["status"] = "reset_requested"
+            event("reset_pending", reason="supervisor must restart the complete scene")
+            return
+        if report.get("bootstrap_outcome"):
+            report["status"] = report["bootstrap_outcome"]["status"]
+            event("bootstrap_attempt_finished", outcome=report["status"])
+            return
         if all(
             name in aircraft_errors
             for name, role in args.fleet.items()
@@ -285,7 +388,7 @@ def run(args):
         event(
             "summary",
             frames=sum(item["type"] == "observation" for item in report["events"]),
-            confirmed=sum(len(track.observations) >= 2 for track in tracks),
+            confirmed=sum(p["status"] == "confirmed" for p in report["people_results"]),
             expected=alarm.expected_people,
         )
     except Exception as exc:
@@ -494,6 +597,75 @@ def coordinate(
     link_state = None
     same_count = -1
     ending = "search_budget"
+    primitive_mode = getattr(args, "primitive_review", None)
+    candidate_stores = {name: CandidateStore() for name in scout_names}
+    sensor_locks = {name: RLock() for name in scout_names}
+    reviewed = {name: set() for name in scout_names}
+    detector_lock = Lock()
+    attempt_stop_lock = Lock()
+    bootstrap_viewpoints = (
+        BootstrapViewpoints(
+            getattr(args, "bootstrap_viewpoint_distance", 10.0),
+            getattr(args, "bootstrap_view_angle", 20.0),
+        )
+        if getattr(args, "bootstrap_memory", None)
+        and getattr(args, "data_split", None) == "exploration"
+        else None
+    )
+
+    def end_bootstrap_review(name, candidate, runtime, results=(), error=None):
+        if not getattr(args, "bootstrap_memory", None):
+            return
+        resumed = next(
+            (
+                r
+                for r in reversed(results)
+                if r["status"] == "success"
+                and runtime.commands.get(r["command_id"], {}).get("action")
+                == "RESUME_SEARCH"
+            ),
+            None,
+        )
+        stop_primitive_attempt(
+            stop,
+            scout_stop,
+            client,
+            args.fleet,
+            frames,
+            attempt_stop_lock,
+            event_type="primitive_bootstrap_ended",
+            vehicle_name=name,
+            candidate_id=candidate["candidate_id"],
+            identity=candidate["identity"],
+            status="review_completed" if resumed else "review_incomplete",
+            command_id=resumed["command_id"] if resumed else None,
+            reason="RESUME_SEARCH ended the current attempt"
+            if resumed
+            else error
+            or "review budget or evidence exhausted without a terminal identity",
+            independently_verified=False,
+        )
+
+    class SerialDetector:
+        def predict(self, rgb):
+            with detector_lock:
+                return detector.predict(rgb)
+
+    def collect(sensor, name):
+        with sensor_locks[name], detector_lock:
+            options = {"retain_weak": True} if primitive_mode else {}
+            item = observe(
+                sensor,
+                api,
+                task,
+                ue_origin,
+                run_id,
+                detector,
+                name,
+                offsets[name],
+                **options,
+            )
+        return item
 
     def record_aircraft_error(name, stage, exc):
         if name in aircraft_errors:
@@ -510,11 +682,13 @@ def coordinate(
         sensor = api.MultirotorClient(ip=HOST, port=PORT, timeout_value=8)
         next_sample = time.monotonic()
         while not stopped.is_set():
-            frames.put(
-                observe(
-                    sensor, api, task, ue_origin, run_id, detector, name, offsets[name]
-                )
-            )
+            with sensor_locks[name]:
+                item = collect(sensor, name)
+                if primitive_mode and item.get("frame_id"):
+                    candidate_stores[name].ingest(
+                        item["frame_id"], item["detections"], observation=item
+                    )
+                frames.put(item)
             next_sample = max(next_sample + args.frame_interval, time.monotonic())
             stopped.wait(max(0.0, next_sample - time.monotonic()))
 
@@ -526,7 +700,7 @@ def coordinate(
             except Empty:
                 break
             if "frame_id" not in item:
-                event("fleet_capture_error", **item)
+                event(item.pop("event_type", "fleet_capture_error"), **item)
                 continue
             event("observation", **item)
             pending.append(item)
@@ -543,6 +717,48 @@ def coordinate(
 
     def search(name, route, round_number):
         vehicle_client = api.MultirotorClient(ip=HOST, port=PORT, timeout_value=85)
+        primitive_planner = primitive_provider(
+            primitive_mode, deepseek=getattr(args, "deepseek", False)
+        )
+
+        def primitive_observe():
+            sensor = api.MultirotorClient(ip=HOST, port=PORT, timeout_value=8)
+            item = collect(sensor, name)
+            frames.put(item)
+            return item
+
+        adapter_class = (
+            ActiveReviewAdapter
+            if getattr(args, "primitive_version", 2) == 2
+            else ReviewAdapter
+        )
+        adapter = adapter_class(
+            candidate_stores[name],
+            primitive_observe,
+            client=vehicle_client,
+            api=api,
+            vehicle=name,
+            offset=offsets[name],
+            terrain=terrain,
+            detector=SerialDetector(),
+            active_motion=getattr(args, "primitive_motion", False),
+            imaging=getattr(args, "primitive_imaging", False),
+            collision_stamp=collisions[name],
+            allow_reset=bool(
+                getattr(args, "bootstrap_memory", None)
+                and getattr(args, "data_split", None) == "exploration"
+            ),
+            bootstrap_viewpoints=bootstrap_viewpoints,
+        )
+        runtime = (
+            PrimitiveRuntime(
+                Path("data/primitive-runs") / run_id / name,
+                adapter,
+                stop=scout_stop[name],
+            )
+            if primitive_mode
+            else None
+        )
 
         def go(point, speed=8):
             fly(
@@ -553,7 +769,140 @@ def coordinate(
                 collisions[name],
                 client=vehicle_client,
                 speed=speed,
+                stopped=lambda: stop.is_set() or scout_stop[name].is_set(),
             )
+            if runtime and not stop.is_set() and not scout_stop[name].is_set():
+                if not alarm.contains(point):
+                    return  # Preserve transit candidates, spend review budget inside the public alarm area.
+                # Sole flight worker owns movement; camera worker yields its sensor lock.
+                with sensor_locks[name]:
+                    if not link_state or not link_state.get(name):
+                        return
+                    candidates = [
+                        c
+                        for c in candidate_stores[name].items.values()
+                        if c["candidate_id"] not in reviewed[name]
+                        and (
+                            bool(c["ned_m"] and alarm.contains(c["ned_m"]))
+                            or alarm.contains(
+                                candidate_stores[name]
+                                .frames.get(c["evidence"][-1]["frame_id"], {})
+                                .get("drone_ned_m", (math.inf, math.inf, 0))
+                            )
+                        )
+                    ]
+                    if not candidates or len(reviewed[name]) >= getattr(
+                        args, "review_candidates", 3
+                    ):
+                        return
+                    candidate = max(
+                        candidates,
+                        key=lambda c: (
+                            c["identity"] == "pending",
+                            bool(c["ned_m"] and alarm.contains(c["ned_m"])),
+                            any(e.get("pose_supported") for e in c["evidence"]),
+                            len(c["evidence"]),
+                            max(e["confidence"] for e in c["evidence"]),
+                        ),
+                    )
+                    reviewed[name].add(candidate["candidate_id"])
+                    adapter.stabilize(
+                        ExecutionContext(
+                            Command(
+                                command_id=uuid4().hex,
+                                vehicle_id=name,
+                                candidate_id=candidate["candidate_id"],
+                                based_on_observation=candidate["evidence"][-1][
+                                    "frame_id"
+                                ],
+                                action="OBSERVE",
+                            ),
+                            scout_stop[name],
+                        )
+                    )
+                    memories = None
+                    if getattr(args, "validation_card", None):
+                        from backend.brain.memory import TaskCard
+
+                        card = TaskCard.model_validate_json(
+                            args.validation_card.read_bytes()
+                        )
+                        if card.group_id == args.case_group:
+                            raise ValueError(
+                                "validation must use a different case group"
+                            )
+                        if card.compatibility != {
+                            "primitive": str(getattr(args, "primitive_version", 2)),
+                            "detector": detector.model_version,
+                        }:
+                            raise ValueError(
+                                "validation card is incompatible with runtime/detector"
+                            )
+                        memories = {
+                            "task_cards": [
+                                {
+                                    "procedure": [
+                                        s.model_dump() for s in card.procedure
+                                    ],
+                                    "tags": card.tags,
+                                }
+                            ],
+                            "global_rules": [],
+                        }
+                    if getattr(args, "memory_version", None):
+                        memories = MemoryStore().retrieve(
+                            ["single_hit"],
+                            {
+                                "primitive": str(getattr(args, "primitive_version", 2)),
+                                "detector": detector.model_version,
+                            },
+                            version=args.memory_version,
+                        )
+                    try:
+                        results = review_loop(
+                            runtime,
+                            primitive_planner,
+                            candidate["candidate_id"],
+                            memory=memories,
+                            connected=lambda: bool(link_state and link_state.get(name)),
+                            max_turns=getattr(args, "review_turns", 0),
+                            max_seconds=getattr(args, "review_seconds", 90),
+                            bootstrap_memory=BootstrapMemory(args.bootstrap_memory)
+                            if getattr(args, "bootstrap_memory", None)
+                            else None,
+                            case_group=getattr(args, "case_group", None),
+                        )
+                        end_bootstrap_review(name, candidate, runtime, results)
+                        frames.put(
+                            {
+                                "vehicle_name": name,
+                                "reason": "primitive review finished",
+                                "primitive_results": results,
+                                "event_type": "primitive_review",
+                            }
+                        )
+                    except ResetRequested as exc:
+                        stop_primitive_attempt(
+                            stop,
+                            scout_stop,
+                            client,
+                            args.fleet,
+                            frames,
+                            attempt_stop_lock,
+                            vehicle_name=name,
+                            command_id=str(exc),
+                            event_type="primitive_reset_requested",
+                            reason="model requested bootstrap RESET",
+                        )
+                    except (RuntimeError, ValueError, OSError) as exc:
+                        end_bootstrap_review(name, candidate, runtime, error=str(exc))
+                        frames.put(
+                            {
+                                "vehicle_name": name,
+                                "reason": f"primitive planner failed: {exc}",
+                                "event_type": "primitive_review_error",
+                            }
+                        )
 
         return search_route(
             terrain,
@@ -677,6 +1026,7 @@ def coordinate(
                 confirmed = sum(len(track.observations) >= 2 for track in tracks)
                 if (
                     not stop.is_set()
+                    and not primitive_mode
                     and review is None
                     and confirmed >= alarm.expected_people
                     and confirmed != same_count
@@ -751,6 +1101,8 @@ def coordinate(
                     break
 
                 for relay, assigned in assignments.items():
+                    if stop.is_set():
+                        continue
                     assigned = [
                         name for name in assigned if name not in aircraft_errors
                     ]
@@ -845,6 +1197,7 @@ def coordinate(
                             options[picked],
                             collisions[relay],
                             speed=9,
+                            stopped=stop.is_set,
                         )
                         last_motion[relay] = now
                 next_tick += 1
@@ -871,6 +1224,16 @@ def coordinate(
         linked_observations=linked_counts,
         unforwarded_frames=len(pending),
     )
+    if primitive_mode:
+        event(
+            "primitive_summary",
+            schema_version=1,
+            people_results=[
+                p
+                for store in candidate_stores.values()
+                for p in store.results(ue_origin)
+            ],
+        )
     return tracks, aircraft_errors
 
 
@@ -880,7 +1243,9 @@ def main():
     parser.add_argument("--esar", type=Path, default=Path(".external/ESAR-pinned"))
     parser.add_argument("--maps", type=Path, default=Path(".external/ESARMaps_win"))
     parser.add_argument(
-        "--detector", choices=("pose", "rtdetr", "yolox"), default="pose"
+        "--detector",
+        choices=("visdrone", "pose", "rtdetr", "yolox"),
+        default="visdrone",
     )
     parser.add_argument("--weights", type=Path)
     parser.add_argument(
@@ -894,7 +1259,51 @@ def main():
     )
     parser.add_argument("--task-id", type=int, default=290)
     parser.add_argument("--deepseek", action="store_true")
+    parser.add_argument(
+        "--bootstrap-memory",
+        type=Path,
+        help="Live exploration memory; enables supervised RESET",
+    )
+    parser.add_argument("--review-candidates", type=int, default=3)
+    parser.add_argument(
+        "--review-turns", type=int, default=0, help="0 disables the action-count limit"
+    )
+    parser.add_argument("--review-seconds", type=float, default=90)
+    parser.add_argument(
+        "--primitive-imaging",
+        action="store_true",
+        help="Experimental dynamic FOV; requires active primitives and geometry validation",
+    )
+    parser.add_argument(
+        "--data-split", choices=("exploration", "validation", "test"), default="test"
+    )
+    parser.add_argument("--case-group", help="Independent scene/target/video group")
+    parser.add_argument(
+        "--validation-card",
+        type=Path,
+        help="Replay unpublished card only on validation split",
+    )
+    parser.add_argument(
+        "--primitive-review",
+        choices=("fixed", "vlm", "deepseek", "openrouter"),
+        help="Enable bounded per-waypoint primitive review",
+    )
+    parser.add_argument("--primitive-version", type=int, choices=[1, 2], default=2)
+    parser.add_argument(
+        "--primitive-motion",
+        action="store_true",
+        help="Enable P1 short-range movement/camera primitives after P0 acceptance",
+    )
+    parser.add_argument(
+        "--memory-version", help="Frozen memory release, never updated during execution"
+    )
     parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument(
+        "--bootstrap-viewpoint-distance",
+        type=float,
+        default=10.0,
+        help="Exploration-only minimum 3D distance in metres between review captures",
+    )
     parser.add_argument("--spacing", type=float, default=12)
     parser.add_argument(
         "--points-per-scout",
@@ -917,11 +1326,59 @@ def main():
         type=Path,
         help="Optionally retain measured terrain locally as NPZ",
     )
+    parser.add_argument(
+        "--bootstrap-view-angle",
+        type=float,
+        default=20.0,
+        help="Minimum target-centered angle between bootstrap confirmation views",
+    )
     args = parser.parse_args()
+    if (
+        not math.isfinite(args.bootstrap_view_angle)
+        or not 0 <= args.bootstrap_view_angle <= 90
+    ):
+        parser.error("--bootstrap-view-angle must be 0..90 degrees")
+    if (
+        not math.isfinite(args.bootstrap_viewpoint_distance)
+        or not 0.5 <= args.bootstrap_viewpoint_distance <= 50
+    ):
+        parser.error("--bootstrap-viewpoint-distance must be 0.5..50 metres")
+    if args.bootstrap_memory:
+        if (
+            args.data_split != "exploration"
+            or not args.case_group
+            or args.memory_version
+            or args.validation_card
+        ):
+            parser.error(
+                "--bootstrap-memory requires exploration group and cannot mix frozen/validation memory"
+            )
+        BootstrapMemory(args.bootstrap_memory).read()
+    if not (
+        1 <= args.review_candidates <= 20
+        and args.review_turns >= 0
+        and math.isfinite(args.review_seconds)
+        and 10 <= args.review_seconds <= 300
+    ):
+        parser.error("review budgets: candidates 1..20, turns 2..12, seconds 10..300")
+    if args.validation_card and (
+        args.data_split != "validation"
+        or not args.case_group
+        or args.primitive_review not in {"vlm", "deepseek"}
+        or args.memory_version
+    ):
+        parser.error(
+            "--validation-card requires validation split, case group and VLM; cannot mix a release"
+        )
+    if args.primitive_motion and not args.primitive_review:
+        parser.error("--primitive-motion requires --primitive-review")
+    if args.primitive_imaging and not args.primitive_motion:
+        parser.error("--primitive-imaging requires --primitive-motion")
     if not math.isfinite(args.frame_interval) or not 1 <= args.frame_interval <= 5:
         parser.error("--frame-interval must be between 1 and 5 seconds")
     if args.weights is None:
         model = {
+            "visdrone": "yolo11s-visdrone-person.onnx",
             "pose": "yolo11s-pose.onnx",
             "rtdetr": "rtdetr_v2_r18vd.onnx",
             "yolox": "yolox_tiny.onnx",

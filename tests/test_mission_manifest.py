@@ -21,3 +21,17 @@ def test_manifest_retries_a_transient_permission_error(tmp_path, monkeypatch):
     assert json.loads(destination.read_text(encoding="utf-8")) == {
         "status": "completed"
     }
+
+
+def test_exploration_missions_have_an_explicit_display_marker(tmp_path):
+    for report in (
+        {"profile": "nearfield-bootstrap"},
+        {"profile": "fleet", "data_split": "exploration"},
+    ):
+        path = tmp_path / "mission.json"
+        write_manifest(path, report)
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["run_kind"] == "bootstrap"
+        assert saved["display_prefix"] == "自举"
+    write_manifest(path, {"profile": "fleet"})
+    assert "run_kind" not in json.loads(path.read_text(encoding="utf-8"))

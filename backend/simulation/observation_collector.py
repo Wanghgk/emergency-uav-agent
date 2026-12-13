@@ -25,6 +25,8 @@ from .coordinate_transform import (
 class Observation(BaseModel):
     schema_version: Literal[1] = 1
     source: Literal["ESARBench/AirSim"] = "ESARBench/AirSim"
+    primitive_version: Literal[1, 2] = 1
+    capture_purpose: Literal["diagnostic", "confirmation"] = "confirmation"
     map_id: str
     task_id: int
     frame_id: str

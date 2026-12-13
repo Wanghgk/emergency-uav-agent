@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "alarms": "configs/primitive-bootstrap-alarms.json",
+  "runs": [
+    {
+      "task_id": 28,
+      "group_id": "nearfield-aotai2800-s0",
+      "init_mode": "nearfield",
+      "scouts": 1,
+      "relays": 0,
+      "split": "exploration",
+      "tags": [
+        "single_hit",
+        "nearfield",
+        "single_person",
+        "daylight",
+        "aotai2800"
+      ],
+      "compatibility": {
+        "primitive": "2",
+        "detector": "YOLO11s VisDrone person / 2026-12-03 / checkpoint 9a3b4517c3a0"
+      },
+      "motion": true,
+      "imaging": true,
+      "min_viewpoint_distance_m": 10.0,
+      "min_view_angle_deg": 20.0
+    },
+    {
+      "task_id": 280,
+      "group_id": "nearfield-lopnur-s0",
+      "init_mode": "nearfield",
+      "scouts": 1,
+      "relays": 0,
+      "split": "exploration",
+      "tags": [
+        "single_hit",
+        "nearfield",
+        "single_person",
+        "daylight",
+        "lopnur"
+      ],
+      "compatibility": {
+        "primitive": "2",
+        "detector": "YOLO11s VisDrone person / 2026-12-03 / checkpoint 9a3b4517c3a0"
+      },
+      "motion": true,
+      "imaging": true,
+      "min_viewpoint_distance_m": 10.0,
+      "min_view_angle_deg": 20.0
+    },
+    {
+      "task_id": 370,
+      "group_id": "nearfield-k2-s0",
+      "init_mode": "nearfield",
+      "scouts": 1,
+      "relays": 0,
+      "split": "exploration",
+      "tags": [
+        "single_hit",
+        "nearfield",
+        "single_person",
+        "daylight",
+        "k2"
+      ],
+      "compatibility": {
+        "primitive": "2",
+        "detector": "YOLO11s VisDrone person / 2026-12-03 / checkpoint 9a3b4517c3a0"
+      },
+      "motion": true,
+      "imaging": true,
+      "min_viewpoint_distance_m": 10.0,
+      "min_view_angle_deg": 20.0
+    },
+    {
+      "task_id": 290,
+      "group_id": "lopnur-snapshot29",
+      "init_mode": "coverage",
+      "split": "validation",
+      "tags": [
+        "single_hit"
+      ],
+      "compatibility": {
+        "primitive": "2",
+        "detector": "YOLO11s VisDrone person / 2026-12-03 / checkpoint 9a3b4517c3a0"
+      }
+    },
+    {
+      "task_id": 270,
+      "group_id": "lopnur-snapshot27",
+      "init_mode": "coverage",
+      "split": "test",
+      "tags": [
+        "single_hit"
+      ],
+      "compatibility": {
+        "primitive": "2",
+        "detector": "YOLO11s VisDrone person / 2026-12-03 / checkpoint 9a3b4517c3a0"
+      }
+    },
+    {
+      "task_id": 360,
+      "group_id": "k2-snapshot36",
+      "init_mode": "coverage",
+      "split": "test",
+      "tags": [
+        "single_hit"
+      ],
+      "compatibility": {
+        "primitive": "2",
+        "detector": "YOLO11s VisDrone person / 2026-12-03 / checkpoint 9a3b4517c3a0"
+      }
+    }
+  ]
+}

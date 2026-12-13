@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "scenes": {
+    "lopnur": {
+      "center_ned_m": [
+        1100,
+        1250,
+        0
+      ],
+      "area_half_width_m": 35,
+      "person_asset": "StaticSurvivor",
+      "drone_radius_m": 18,
+      "drone_height_m": 14,
+      "fov_deg": 60,
+      "full_map": true,
+      "strata": {
+        "open": 0.3,
+        "rough": 0.7
+      },
+      "atlas_width_m": 8192
+    },
+    "aotai2800": {
+      "center_ned_m": [
+        -25,
+        -10,
+        -3.125
+      ],
+      "area_half_width_m": 35,
+      "person_asset": "StaticSurvivor",
+      "drone_radius_m": 18,
+      "drone_height_m": 14,
+      "fov_deg": 30,
+      "full_map": true,
+      "strata": {
+        "forest": 0.7,
+        "open": 0.2,
+        "rough": 0.1
+      },
+      "atlas_width_m": 2048
+    },
+    "k2": {
+      "center_ned_m": [
+        55,
+        -780,
+        190.65
+      ],
+      "area_half_width_m": 35,
+      "person_asset": "StaticSurvivor",
+      "drone_radius_m": 18,
+      "drone_height_m": 14,
+      "fov_deg": 45,
+      "full_map": true,
+      "strata": {
+        "open": 0.3,
+        "rough": 0.7
+      }
+    }
+  }
+}

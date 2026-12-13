@@ -26,6 +26,7 @@ from backend.simulation.observation_collector import (
 )
 from backend.simulation.rescue_search import archived_people
 
+from .bootstrap import router as bootstrap_router
 from .launch import ACTIVE_STATUSES, active_mission_id, pause_mission
 from .launch import router as launch_router
 
@@ -43,6 +44,7 @@ delete_lock = Lock()
 
 app = FastAPI(title="Emergency-UAV-Agent")
 app.include_router(launch_router)
+app.include_router(bootstrap_router)
 
 
 @app.get("/api/basemaps")
@@ -307,4 +309,9 @@ def project_point(frame_id: str, u: int, v: int):
 
 
 if BUILD.is_dir():
+
+    @app.get("/bootstrap", include_in_schema=False)
+    def bootstrap_page():
+        return FileResponse(BUILD / "index.html")
+
     app.mount("/", StaticFiles(directory=BUILD, html=True), name="frontend")

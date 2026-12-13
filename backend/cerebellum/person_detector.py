@@ -17,6 +17,8 @@ class Detection(BaseModel):
     ned_m: Point | None = None
     ue_cm: Point | None = None
     depth_spread_m: float | None = None
+    proposal_status: str = "accepted"
+    pose_supported: bool = False
 
 
 class PersonDetector:

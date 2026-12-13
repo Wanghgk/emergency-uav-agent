@@ -7,9 +7,17 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .ground_rescue import GroundDecision, TerrainInspection
+
+
+class ModelResponseValidationError(RuntimeError):
+    """A complete model response needs protocol correction, not task termination."""
+
+    def __init__(self, message, *, validation_errors=None):
+        super().__init__(message)
+        self.validation_errors = validation_errors or []
 
 
 class SearchPlan(BaseModel):
@@ -132,7 +140,7 @@ class OpenAICompatibleProvider:
             GroundDecision,
         )
 
-    def _request(self, context, prompt, schema):
+    def _request(self, context, prompt, schema, *, images=None):
         headers = {"Content-Type": "application/json"}
         if self.key:
             headers["Authorization"] = "Bearer " + self.key
@@ -154,7 +162,23 @@ class OpenAICompatibleProvider:
                         },
                         {
                             "role": "user",
-                            "content": json.dumps(context, ensure_ascii=False),
+                            "content": (
+                                [
+                                    {
+                                        "type": "text",
+                                        "text": json.dumps(context, ensure_ascii=False),
+                                    }
+                                ]
+                                + [
+                                    {
+                                        "type": "image_url",
+                                        "image_url": {"url": item["image_url"]},
+                                    }
+                                    for item in images
+                                ]
+                            )
+                            if images
+                            else json.dumps(context, ensure_ascii=False),
                         },
                     ],
                 }
@@ -162,11 +186,30 @@ class OpenAICompatibleProvider:
             headers=headers,
             method="POST",
         )
+        self.last_request_bytes = len(request.data)
         for attempt in range(self.retries + 1):
             try:
                 with urlopen(request, timeout=self.timeout) as response:
                     result = json.load(response)["choices"][0]
                 return schema.model_validate_json(result["message"]["content"])
+            except ValidationError as exc:
+                self.last_validation_response = result["message"]["content"]
+                if (
+                    getattr(self, "repair_validation_in_review", False)
+                    or attempt == self.retries
+                ):
+                    fields = [
+                        dict(
+                            field=".".join(str(v) for v in e["loc"]) or "command",
+                            type=e["type"],
+                            message=e["msg"],
+                        )
+                        for e in exc.errors(include_input=False)
+                    ]
+                    raise ModelResponseValidationError(
+                        f"LLM response failed validation: {fields}; finish_reason={result.get('finish_reason', 'unknown')}",
+                        validation_errors=fields,
+                    ) from None
             except HTTPError as exc:
                 if exc.code < 500 and exc.code != 429:
                     raise RuntimeError(
@@ -188,13 +231,10 @@ class OpenAICompatibleProvider:
 
 class DeepSeekProvider(OpenAICompatibleProvider):
     def __init__(self):
-        key = os.environ.get("DeepseekApikey", "").strip()
-        if not key:
-            raise ValueError("DeepseekApikey is missing from the current environment")
+        from .llm_services import service_credentials
+
         super().__init__(
-            base_url="https://api.deepseek.com",
-            model=os.getenv("ESAR_DEEPSEEK_MODEL", "deepseek-flash"),
-            api_key=key,
+            **service_credentials("deepseek"),
             request_options={"thinking": {"type": "disabled"}},
         )
 

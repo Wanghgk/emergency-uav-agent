@@ -13,6 +13,18 @@ PORT = 41451
 VEHICLE = "Drone0"
 
 
+def wait_for_port_release(timeout_s=20):
+    """The UE child can release its RPC listener after its launcher has exited."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with socket.socket() as probe:
+            probe.settimeout(0.5)
+            if probe.connect_ex((HOST, PORT)) != 0:
+                return
+        time.sleep(0.2)
+    raise TimeoutError("owned simulator did not release AirSim port after shutdown")
+
+
 def connect(api, process):
     from msgpackrpc.error import RPCError
 
@@ -57,3 +69,4 @@ def simulator(maps, settings, task):
             check=False,
         )
         process.wait(timeout=10)
+        wait_for_port_release()

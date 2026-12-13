@@ -28,7 +28,7 @@ def load_task(esar: Path, task_file: str, task_id: int):
         )
     task = matches[0]
     public = PublicTask.model_validate(task)
-    if not 700 <= public.time_of_day < 1800:
+    if public.time_of_day != 1200:
         public.original_time_of_day = public.time_of_day
         public.time_of_day = 1200
 
@@ -59,7 +59,7 @@ def launch_args(maps: Path, settings: Path, task: PublicTask) -> list[str]:
         str(executable.resolve()),
         f"-TaskNum={task.snapshot_id % 15}",
         f"-Weather={task.weather_id}",
-        f"-Time={task.time_of_day}",
+        "-Time=1200",
         f"-settings={settings.resolve()}",
         "-RenderOffScreen",
         "-windowed",

@@ -45,6 +45,8 @@ def ground_rescue(grid, map_id, entry, people, provider):
         plan_person(grid, map_id, start, person, provider)
         for person in people
         if person["status"] == "confirmed"
+        and person.get("ned_m") is not None
+        and person.get("localization", "valid") == "valid"
     ]
     return {
         "status": "reviewed" if results else "waiting_for_confirmation",

@@ -111,8 +111,8 @@ def test_official_lopnur_task_and_launch_config(tmp_path):
     executable.touch()
     command = launch_args(tmp_path, upstream / "settings" / "settings.json", task)
     assert command[0] == str(executable)
-    assert command[1:4] == ["-TaskNum=14", "-Weather=4", "-Time=1600"]
-    assert task.original_time_of_day is None
+    assert command[1:4] == ["-TaskNum=14", "-Weather=4", "-Time=1200"]
+    assert task.original_time_of_day == 1600
 
 
 def test_official_night_task_launches_at_noon(tmp_path):

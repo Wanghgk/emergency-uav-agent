@@ -41,17 +41,37 @@ class PosePersonDetector(PersonDetector):
         self.proposer = RTDETRPersonDetector(proposal_weights, threshold=0.40)
 
     def predict(self, rgb):
+        return self._predict(rgb, retain_weak=False)
+
+    def predict_candidates(self, rgb):
+        return self._predict(rgb, retain_weak=True)
+
+    def _predict(self, rgb, *, retain_weak):
         started = perf_counter()
         proposals, _ = self.proposer.predict(rgb)
         detections = []
-        for candidate in sorted(
-            proposals, key=lambda item: item.confidence, reverse=True
-        )[:3]:
+        for index, candidate in enumerate(
+            sorted(proposals, key=lambda item: item.confidence, reverse=True)[:12]
+        ):
+            if index >= 3:
+                if retain_weak:
+                    detections.append(
+                        candidate.model_copy(
+                            update={"proposal_status": "pose_budget_not_reviewed"}
+                        )
+                    )
+                continue
             detection = self.confirm(rgb, candidate.bbox)
             if detection and all(
                 overlap(detection.bbox, item.bbox) < 0.5 for item in detections
             ):
                 detections.append(detection)
+            elif retain_weak:
+                detections.append(
+                    candidate.model_copy(
+                        update={"proposal_status": "pose_insufficient"}
+                    )
+                )
         return detections, round((perf_counter() - started) * 1000, 2)
 
     def confirm(self, rgb, proposal):
@@ -84,5 +104,7 @@ class PosePersonDetector(PersonDetector):
             if overlap(box, proposal) >= 0.18 and supports_person(
                 row[5:].reshape(17, 3), canvas_box
             ):
-                return Detection(confidence=float(row[4]), bbox=tuple(box))
+                return Detection(
+                    confidence=float(row[4]), bbox=tuple(box), pose_supported=True
+                )
         return None

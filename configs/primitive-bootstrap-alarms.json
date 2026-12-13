@@ -1,0 +1,5 @@
+{
+  "28": {"north": -25, "east": -10, "expected_people": 1, "half_width": 35},
+  "280": {"north": 1100, "east": 1250, "expected_people": 1, "half_width": 35},
+  "370": {"north": 55, "east": -780, "expected_people": 1, "half_width": 35}
+}

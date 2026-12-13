@@ -1,7 +1,11 @@
 /.external/
+/数据集/
 /.conda/
 /.conda-pkgs/
 /.pytest-tmp/
+/.pytest-tmp-*/
+/.pytest-primitive/
+/tmp/
 /obj/
 /terrain_asset_lab/
 /地形路线规划_PPT素材/

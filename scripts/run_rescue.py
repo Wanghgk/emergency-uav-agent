@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image
 
 from backend.brain.planning import DeepSeekProvider, MockLLMProvider, select_plan
-from backend.cerebellum.person_detector import PersonDetector
+from backend.cerebellum.visdrone import VisDronePersonDetector
 from backend.simulation.basemap import capture_basemap, map_settings
 from backend.simulation.esar_adapter import load_task
 from backend.simulation.rescue_search import (
@@ -30,7 +30,7 @@ from backend.simulation.session import VEHICLE, simulator
 from scripts.run_mission import fly, observe, sample_legs
 
 
-class TiledPersonDetector(PersonDetector):
+class TiledPersonDetector(VisDronePersonDetector):
     orientations = ()
 
     def rotated_hits(self, rgb):
@@ -161,7 +161,7 @@ def run(args):
         "status": "running",
         "profile": "dispatch",
         "planner": provider.name,
-        "detector": "YOLOX-Tiny / tiled",
+        "detector": detector.model_name + " / tiled",
         "start_ned_m": start,
         "alarm": {**vars(alarm), "source": "simulated_call_coarse_area"},
         "events": [],
@@ -455,7 +455,7 @@ def main():
     parser.add_argument("--esar", type=Path, default=Path(".external/ESAR-pinned"))
     parser.add_argument("--maps", type=Path, default=Path(".external/ESARMaps_win"))
     parser.add_argument(
-        "--weights", type=Path, default=Path(".external/models/yolox_tiny.onnx")
+        "--weights", type=Path, default=Path(".external/models/yolo11s-visdrone-person.onnx")
     )
     raise SystemExit(0 if run(parser.parse_args()) else 1)
 

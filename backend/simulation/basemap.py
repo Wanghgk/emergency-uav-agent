@@ -134,7 +134,9 @@ def terrain_relief(down: np.ndarray, basemap: Basemap) -> Image.Image:
     )
 
 
-def capture_basemap(client, api, task, output: Path):
+def capture_basemap(
+    client, api, task, output: Path, *, width_m=WIDTH_M, resolution=RESOLUTION
+):
     info = client.simGetCameraInfo(CAMERA, external=True)
     [response] = client.simGetImages(
         [api.ImageRequest(CAMERA, api.ImageType.Scene, False, True)], external=True
@@ -142,7 +144,7 @@ def capture_basemap(client, api, task, output: Path):
     try:
         with Image.open(BytesIO(bytes(response.image_data_uint8))) as scene:
             image, source = visible_rgb(scene.convert("RGB"))
-            if scene.size != (RESOLUTION, RESOLUTION):
+            if scene.size != (resolution, resolution):
                 image, source = None, "depth_relief"
     except OSError:
         image, source = None, "depth_relief"
@@ -159,7 +161,7 @@ def capture_basemap(client, api, task, output: Path):
     vertical_scale = np.linalg.norm(matrix[1, :3])
     if not np.isclose(matrix[3, 3], 1) or not np.allclose(
         [horizontal_scale, vertical_scale],
-        2 / (100 * WIDTH_M),
+        2 / (100 * width_m),
         rtol=0.02,
         atol=0,
     ):
@@ -170,9 +172,9 @@ def capture_basemap(client, api, task, output: Path):
         map_id=task.map_name,
         task_id=task.task_id,
         camera_pose=camera,
-        width_px=RESOLUTION,
-        height_px=RESOLUTION,
-        width_m=WIDTH_M,
+        width_px=resolution,
+        height_px=resolution,
+        width_m=width_m,
         render_source=source,
     )
     if image is None:

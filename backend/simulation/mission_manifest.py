@@ -5,6 +5,11 @@ import time
 
 
 def write_manifest(path, report):
+    if (
+        report.get("profile") == "nearfield-bootstrap"
+        or report.get("data_split") == "exploration"
+    ):
+        report = {**report, "run_kind": "bootstrap", "display_prefix": "自举"}
     temporary = path.with_suffix(".tmp")
     temporary.write_text(
         json.dumps(report, ensure_ascii=False, allow_nan=False), encoding="utf-8"
